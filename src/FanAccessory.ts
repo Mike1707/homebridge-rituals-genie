@@ -1,109 +1,68 @@
-import {Service, PlatformAccessory, CharacteristicValue} from 'homebridge';
-
+import {CharacteristicValue, PlatformAccessory, Service} from 'homebridge';
 import {RitualsGeniePlatform} from './platform';
 
 export class FanAccessory {
+    private readonly service: Service;
+    private readonly information: Service;
 
-    private service: Service;
-
-    constructor(
-        private readonly platform: RitualsGeniePlatform,
-        private readonly accessory: PlatformAccessory,
-    ) {
-
-        // set accessory information
-        this.accessory.getService(this.platform.Service.AccessoryInformation)!
-            .setCharacteristic(this.platform.Characteristic.Manufacturer, 'Rituals')
-            .setCharacteristic(this.platform.Characteristic.Model, 'Perfume Genie')
-            .setCharacteristic(this.platform.Characteristic.SerialNumber, this.platform.hub?.hublot ?? '')
-            .setCharacteristic(this.platform.Characteristic.FirmwareRevision, this.platform.hub?.sensors?.versionc ?? '');
-
-        // set filter maintenance
-        // this.accessory.getService(this.platform.Service.FilterMaintenance)!
-        //     .setCharacteristic(this.platform.Characteristic.FilterChangeIndication, this.platform.Characteristic.FilterChangeIndication.FILTER_OK)
-        //     .setCharacteristic(this.platform.Characteristic.Name, this.platform.hub?.sensors?.rfidc?.title ?? '');
-
-        this.service = this.accessory.getService(this.platform.Service.Fan) || this.accessory.addService(this.platform.Service.Fan);
-
-        this.service.setCharacteristic(this.platform.Characteristic.Name, accessory.context.displayName);
-        this.service.getCharacteristic(this.platform.Characteristic.On)
-            .onSet(this.setOn.bind(this))
-            .onGet(this.getOn.bind(this));
-
-        this.service.getCharacteristic(this.platform.Characteristic.RotationSpeed)
-            .setProps({
-                minStep: 33,
-                minValue: 0,
-                maxValue: 99,
-                validValues: [0, 33, 66, 99],
-            })
-            .onSet(this.setFanSpeed.bind(this))
-            .onGet(this.getFanSpeed.bind(this));
+    constructor(private readonly platform: RitualsGeniePlatform, accessory: PlatformAccessory) {
+        const {Service, Characteristic} = platform;
+        this.information = accessory.getService(Service.AccessoryInformation)!
+            .setCharacteristic(Characteristic.Manufacturer, 'Rituals')
+            .setCharacteristic(Characteristic.Model, 'Perfume Genie');
+        this.service = accessory.getService(Service.Fan) || accessory.addService(Service.Fan);
+        this.service.setCharacteristic(Characteristic.Name, accessory.context.displayName);
+        this.service.getCharacteristic(Characteristic.On)
+            .onSet(value => platform.setAttribute('fanc', value ? '1' : '0'))
+            .onGet(() => this.getOn());
+        this.service.getCharacteristic(Characteristic.RotationSpeed)
+            .setProps({minStep: 33, minValue: 0, maxValue: 99, validValues: [0, 33, 66, 99]})
+            .onSet(value => this.setFanSpeed(value))
+            .onGet(() => this.getFanSpeed());
+        this.update();
     }
 
-    async setOn(value: CharacteristicValue) {
-        this.platform.log.info('Set Characteristic On ->', value);
-        await this.platform.updateOnState(value as boolean);
-    }
-
-    async getOn(): Promise<CharacteristicValue> {
-        await this.platform.getStateForHub();
-        // if (this.platform.lastHubState && new Date().getTime() - this.platform.lastHubState.getTime() > 60000) {
-        //     await this.platform.getStateForHub();
-        // }
-        const isOn = this.platform.hub?.attributes.fanc == '1' ?? false;
-        this.platform.log.info('Get Characteristic On ->', isOn);
-        return isOn;
-    }
-
-    async setFanSpeed(value: CharacteristicValue) {
-        this.platform.log.info('Fan Speed Value Start ->', value);
-        if (this.platform.hub?.attributes.fanc == '1') {
-            let apiFanSpeed = this.platform.hub?.attributes.speedc ?? '1';
-            if (value <= 33) {
-                this.platform.log.info('Fan Speed value <= 33');
-                apiFanSpeed = '1';
-            } else if (value > 33 && value <= 66) {
-                this.platform.log.info('Fan Speed value between 33 and 67');
-                apiFanSpeed = '2';
-            } else if (value > 66) {
-                this.platform.log.info('Fan Speed value > 67');
-                apiFanSpeed = '3';
-            }
-            this.platform.log.info('Fan Speed Value ->', value);
-            this.platform.log.info('Set FanSpeed ->', apiFanSpeed);
-            await this.platform.updateFanSpeed(apiFanSpeed);
+    getOn(): boolean {
+        const hub = this.platform.hub;
+        const on = String(hub?.attributeValues?.fanc);
+        if (!hub || hub.status === 0 || (on !== '0' && on !== '1')) {
+            throw this.platform.unavailable();
         }
+        return on === '1';
     }
 
-    async getFanSpeed(): Promise<CharacteristicValue> {
-        // If fan is off then return 0
-        if (this.platform.hub?.attributes.fanc == '0') {
+    private setFanSpeed(value: CharacteristicValue) {
+        const speed = Math.max(1, Math.ceil(Number(value) / 33));
+        return this.platform.setAttribute('speedc', String(speed));
+    }
+
+    private getFanSpeed(): number {
+        if (!this.getOn()) {
             return 0;
-        } else {
-            await this.platform.getStateForHub();
-            // if (this.platform.lastHubState && new Date().getTime() - this.platform.lastHubState.getTime() > 60000) {
-            //     await this.platform.getStateForHub();
-            // }
-            const apiFanSpeed = this.platform.hub?.attributes.speedc;
-            let fanSpeed: number;
-            switch (apiFanSpeed) {
-                case '1':
-                    fanSpeed = 33;
-                    break;
-                case '2':
-                    fanSpeed = 66;
-                    break;
-                case '3':
-                    fanSpeed = 99;
-                    break;
-                default:
-                    fanSpeed = 0;
-                    break;
-            }
-            this.platform.log.info('Get FanSpeed ->', fanSpeed);
-            return fanSpeed;
         }
+        const speed = Number(this.platform.hub?.attributeValues?.speedc);
+        if (![1, 2, 3].includes(speed)) {
+            throw this.platform.unavailable();
+        }
+        return speed * 33;
     }
 
+    update() {
+        const {hub, Characteristic} = this.platform;
+        if (hub) {
+            this.information.updateCharacteristic(Characteristic.SerialNumber, hub.hublot);
+            if (hub.firmwareInfo?.currentFirmware) {
+                this.information.updateCharacteristic(Characteristic.FirmwareRevision, hub.firmwareInfo.currentFirmware);
+            }
+        }
+        // Subscribers also need changes made from the Rituals app or a schedule.
+        for (const characteristic of [Characteristic.On, Characteristic.RotationSpeed]) {
+            try {
+                const value = characteristic === Characteristic.On ? this.getOn() : this.getFanSpeed();
+                this.service.updateCharacteristic(characteristic, value);
+            } catch (error) {
+                this.service.getCharacteristic(characteristic).updateValue(error as Error);
+            }
+        }
+    }
 }
